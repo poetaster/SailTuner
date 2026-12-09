@@ -21,6 +21,9 @@
 
 #include <QDBusConnection>
 #include <QDBusInterface>
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+#include <QMediaDevices>
+#endif
 
 #include <algorithm>
 #include <iostream>
@@ -56,6 +59,50 @@ static QVector<qint16> resampleLinear(const qint16 *src, int n, int fromHz, int 
 	}
 	return out;
 }
+
+/// set a mono 16-bit signed format; Qt 6 replaced sample size and type by the sample format
+static void setMono16(QAudioFormat &format)
+{
+	format.setChannelCount(1);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+	format.setSampleFormat(QAudioFormat::Int16);
+#else
+	format.setSampleSize(16);
+	format.setCodec(QStringLiteral("audio/pcm"));
+	format.setByteOrder(QAudioFormat::LittleEndian);
+	format.setSampleType(QAudioFormat::SignedInt);
+#endif
+}
+
+/// true if the format is mono 16-bit signed, the only one we handle
+static bool isMono16(const QAudioFormat &format)
+{
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+	return format.sampleFormat() == QAudioFormat::Int16 && format.channelCount() == 1;
+#else
+	return format.sampleSize() == 16 && format.sampleType() == QAudioFormat::SignedInt && format.channelCount() == 1;
+#endif
+}
+
+/// format supported by the device, close to the wanted one
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+static QAudioFormat nearestFormat(const QAudioDevice &device, const QAudioFormat &format)
+{
+	// Qt 6 has no QAudioDevice::nearestFormat(): try the device rate
+	if (device.isFormatSupported(format))
+		return format;
+	QAudioFormat nearest = format;
+	nearest.setSampleRate(device.preferredFormat().sampleRate());
+	return nearest;
+}
+#else
+static QAudioFormat nearestFormat(const QAudioDeviceInfo &device, const QAudioFormat &format)
+{
+	if (device.isFormatSupported(format))
+		return format;
+	return device.nearestFormat(format);
+}
+#endif
 
 /// file name to record audio
 
@@ -423,7 +470,11 @@ void TunerWorker::pumpAudio()
 /// open the capture stream, negotiating the format with the device
 bool TunerWorker::openRecord(bool preferred)
 {
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+	const QAudioDevice device = QMediaDevices::defaultAudioInput();
+#else
 	const QAudioDeviceInfo device = QAudioDeviceInfo::defaultInputDevice();
+#endif
 	if (device.isNull()) {
 		cerr << "no input device" << endl;
 		return false;
@@ -436,19 +487,12 @@ bool TunerWorker::openRecord(bool preferred)
 	}
 	else {
 		format.setSampleRate(PitchDetection::rate);
-		format.setChannelCount(1);
-		format.setSampleSize(16);
-		format.setCodec(QStringLiteral("audio/pcm"));
-		format.setByteOrder(QAudioFormat::LittleEndian);
-		format.setSampleType(QAudioFormat::SignedInt);
-		if (!device.isFormatSupported(format))
-			format = device.nearestFormat(format);
+		setMono16(format);
+		format = nearestFormat(device, format);
 	}
 
 	// we only know how to handle mono 16-bit signed
-	if (format.sampleSize() != 16
-			|| format.sampleType() != QAudioFormat::SignedInt
-			|| format.channelCount() != 1) {
+	if (!isMono16(format)) {
 		cerr << "unsupported input format" << endl;
 		return false;
 	}
@@ -456,8 +500,8 @@ bool TunerWorker::openRecord(bool preferred)
 	// whatever rate we end up with is what we divide by
 	in_rate = format.sampleRate();
 
-	audio_in = new QAudioInput(device, format, this);
-	connect(audio_in, &QAudioInput::stateChanged, this, &TunerWorker::recordStateChanged);
+	audio_in = new AudioInput(device, format, this);
+	connect(audio_in, &AudioInput::stateChanged, this, &TunerWorker::recordStateChanged);
 
 	in_source = audio_in->start();
 	if (!in_source) {
@@ -531,7 +575,11 @@ void TunerWorker::checkForSilence()
 /// open the playback stream
 bool TunerWorker::openPlayback()
 {
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+	const QAudioDevice device = QMediaDevices::defaultAudioOutput();
+#else
 	const QAudioDeviceInfo device = QAudioDeviceInfo::defaultOutputDevice();
+#endif
 	if (device.isNull()) {
 		cerr << "no output device" << endl;
 		return false;
@@ -539,25 +587,18 @@ bool TunerWorker::openPlayback()
 
 	QAudioFormat format;
 	format.setSampleRate(PitchDetection::rate);
-	format.setChannelCount(1);
-	format.setSampleSize(16);
-	format.setCodec(QStringLiteral("audio/pcm"));
-	format.setByteOrder(QAudioFormat::LittleEndian);
-	format.setSampleType(QAudioFormat::SignedInt);
-	if (!device.isFormatSupported(format))
-		format = device.nearestFormat(format);
+	setMono16(format);
+	format = nearestFormat(device, format);
 
-	if (format.sampleSize() != 16
-			|| format.sampleType() != QAudioFormat::SignedInt
-			|| format.channelCount() != 1) {
+	if (!isMono16(format)) {
 		cerr << "unsupported output format" << endl;
 		return false;
 	}
 
 	out_rate = format.sampleRate();
 
-	audio_out = new QAudioOutput(format, this);
-	connect(audio_out, &QAudioOutput::stateChanged, this, &TunerWorker::playStateChanged);
+	audio_out = new AudioOutput(device, format, this);
+	connect(audio_out, &AudioOutput::stateChanged, this, &TunerWorker::playStateChanged);
 
 	out_source = audio_out->start();
 	if (!out_source) {

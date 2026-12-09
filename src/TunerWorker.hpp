@@ -31,8 +31,17 @@
 #include <QTimer>
 #include <QEventLoop>
 #include <QAudioFormat>
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+#include <QAudioSource>
+#include <QAudioSink>
+typedef QAudioSource AudioInput;
+typedef QAudioSink AudioOutput;
+#else
 #include <QAudioInput>
 #include <QAudioOutput>
+typedef QAudioInput AudioInput;
+typedef QAudioOutput AudioOutput;
+#endif
 #include <QIODevice>
 #include <fstream>
 #include <stdint.h>
@@ -82,8 +91,8 @@ class TunerWorker : public QObject {
 	std::ofstream *record_file;
 	PitchDetection::PitchResult result;
 
-	// capture (QAudioInput, worker thread)
-	QAudioInput *audio_in;
+	// capture (QAudioInput / QAudioSource, worker thread)
+	AudioInput *audio_in;
 	QPointer<QIODevice> in_source;
 	int in_rate;
 	qint64 bytes_seen;
@@ -92,8 +101,8 @@ class TunerWorker : public QObject {
 	QVector<qint16> scratch;
 	QVector<qint16> buf16;
 
-	// playback (QAudioOutput, worker thread)
-	QAudioOutput *audio_out;
+	// playback (QAudioOutput / QAudioSink, worker thread)
+	AudioOutput *audio_out;
 	QPointer<QIODevice> out_source;
 	int out_rate;
 	QElapsedTimer play_retry;
